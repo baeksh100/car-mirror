@@ -1,6 +1,11 @@
 package com.example.mirrordrive
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.util.Log
 import java.net.Inet4Address
@@ -18,24 +23,63 @@ import javax.jmdns.ServiceInfo
  * from drive to drive, so a typed or saved IP address would keep breaking. Safari finds ".local"
  * names over Bonjour by itself, so the home-screen icon keeps working wherever the cast is.
  * One small mDNS responder on the best link, refreshed when the network changes.
+ *
+ * Re-entering the car: the hotspot gives the cast the SAME link-local address (fe80::...) every
+ * drive, so "same address = keep the responder" kept a responder whose multicast membership died
+ * when Wi-Fi dropped, and the name stopped answering. Now the responder is started over whenever
+ * the network changes (system callback, or any address on the cast changed), and every few
+ * minutes as a safety net.
  */
 class RemoteMdns(private val context: Context) {
     private val io = Executors.newSingleThreadScheduledExecutor()
     private val instances = LinkedHashMap<String, JmDNS>()
     private var lock: WifiManager.MulticastLock? = null
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var netChanged = false
+    private var lastSignature = ""
+    private var startedAt = 0L
 
     fun start() {
         runCatching {
             val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager?
             lock = wifi?.createMulticastLock("carmirror-remote")?.apply { setReferenceCounted(false); acquire() }
         }
+        registerNetworkCallback()
         io.scheduleWithFixedDelay({ runCatching { refresh() } }, 0, 10, TimeUnit.SECONDS)
+    }
+
+    private fun connectivity() =
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager?
+
+    private fun registerNetworkCallback() {
+        val cm = connectivity() ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = changed()
+            override fun onLost(network: Network) = changed()
+            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = changed()
+            private fun changed() {
+                netChanged = true
+                // Give the addresses a moment to settle, then answer again right away.
+                runCatching { io.schedule({ runCatching { refresh() } }, 3, TimeUnit.SECONDS) }
+            }
+        }
+        val req = NetworkRequest.Builder()
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching { cm.registerNetworkCallback(req, cb); netCallback = cb }
+            .onFailure { Log.w(TAG, "network callback unavailable; relying on polling", it) }
+    }
+
+    private fun closeAll() {
+        instances.values.forEach { runCatching { it.unregisterAllServices(); it.close() } }
+        instances.clear()
     }
 
     fun stop() {
         io.execute {
-            instances.values.forEach { runCatching { it.unregisterAllServices(); it.close() } }
-            instances.clear()
+            netCallback?.let { cb -> runCatching { connectivity()?.unregisterNetworkCallback(cb) } }
+            netCallback = null
+            closeAll()
             active = false
             runCatching { lock?.let { if (it.isHeld) it.release() } }
         }
@@ -47,6 +91,16 @@ class RemoteMdns(private val context: Context) {
         // interface the two copies heard each other, called it a name clash, and the Wi-Fi one
         // renamed itself "carmirror-remote-1" — so the iPhone never got an answer for the real name.
         val wanted = candidateAddrs().take(1).associateBy { it.addr.hostAddress ?: "" }.filterKeys { it.isNotEmpty() }
+        // Start over when the network changed (new drive, Wi-Fi rejoined) or the responder is old.
+        val sig = netSignature(currentAddrs())
+        val reason = needsRestart(netChanged, sig != lastSignature, System.currentTimeMillis() - startedAt, instances.isNotEmpty())
+        netChanged = false
+        lastSignature = sig
+        if (reason != null) {
+            Log.i(TAG, "restarting remote name ($reason)")
+            closeAll()
+            restarts++
+        }
         // A responder that lost the name in a clash ("carmirror-remote-1") is useless: start it over.
         instances.filterValues { jm -> runCatching { !jm.hostName.startsWith("$REMOTE_HOST.") }.getOrDefault(true) }
             .keys.toList().forEach { ip -> instances.remove(ip)?.let { runCatching { it.unregisterAllServices(); it.close() } } }
@@ -59,6 +113,7 @@ class RemoteMdns(private val context: Context) {
                 val jm = JmDNS.create(la.addr, REMOTE_HOST)
                 jm.registerService(ServiceInfo.create("_http._tcp.local.", "CarMirror 리모컨", REMOTE_PORT, ""))
                 instances[ip] = jm
+                startedAt = System.currentTimeMillis()
                 Log.i(TAG, "remote name on ${la.text}")
             } catch (t: Throwable) {
                 Log.w(TAG, "remote name failed on ${la.text}", t)
@@ -66,8 +121,9 @@ class RemoteMdns(private val context: Context) {
             }
         }
         active = instances.isNotEmpty()
-        status = if (instances.isEmpty()) "없음 (${wanted.size}개 주소 시도)" else
-            instances.values.joinToString(", ") { jm -> runCatching { "${jm.hostName} @ ${jm.inetAddress.hostAddress}" }.getOrDefault("?") }
+        status = (if (instances.isEmpty()) "없음 (${wanted.size}개 주소 시도)" else
+            instances.values.joinToString(", ") { jm -> runCatching { "${jm.hostName} @ ${jm.inetAddress.hostAddress}" }.getOrDefault("?") }) +
+            " · 재시작 ${restarts}회"
     }
 
     companion object {
@@ -77,6 +133,10 @@ class RemoteMdns(private val context: Context) {
         /** Diagnostics shown in the remote settings dialog. */
         @Volatile var status = "시작 전"
         @Volatile var lastError = "-"
+        @Volatile var restarts = 0
+
+        /** Start the responder over at least this often, even when nothing seems to change. */
+        const val MAX_AGE_MS = 5 * 60_000L
 
         /** True while the .local name is being answered on at least one network. */
         @Volatile var active = false
@@ -100,3 +160,26 @@ fun remoteIpHosts(): List<String> = runCatching {
         .toList()
     (v4 + v6).distinct()
 }.getOrDefault(emptyList())
+
+/** Every address on the cast's up interfaces (the global IPv6 changes from drive to drive). */
+private fun currentAddrs(): List<String> = runCatching {
+    NetworkInterface.getNetworkInterfaces().asSequence()
+        .filter { it.isUp && !it.isLoopback }
+        .flatMap { nif -> nif.inetAddresses.asSequence().mapNotNull { a -> a.hostAddress?.let { "${nif.name}=$it" } } }
+        .toList()
+}.getOrDefault(emptyList())
+
+/** Order-independent fingerprint of the cast's addresses. */
+fun netSignature(addrs: List<String>): String = addrs.distinct().sorted().joinToString(" ")
+
+/**
+ * Why the running responder should be started over, or null to keep it.
+ * Nothing to restart when no responder is running (the normal start path handles that).
+ */
+fun needsRestart(netChanged: Boolean, addrsChanged: Boolean, ageMs: Long, running: Boolean): String? = when {
+    !running -> null
+    netChanged -> "network"
+    addrsChanged -> "addresses"
+    ageMs >= RemoteMdns.MAX_AGE_MS -> "age"
+    else -> null
+}
