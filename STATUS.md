@@ -1,6 +1,6 @@
 # STATUS.md — car-mirror
 
-최종 갱신: 2026-11-28
+최종 갱신: 2026-12-05
 
 ## 한 줄 요약
 
@@ -27,7 +27,8 @@
 | PR | 브랜치 | 내용 | 상태 |
 |---|---|---|---|
 | #1 | `claude/project-thread-58qjpi` | 음악만 나올 때 비주얼라이저 표시 | 열림 |
-| #14 | `claude/project-thread-q73h8e` | AGENTS.md·STATUS.md 추가 (ai-hub 지침 연결) | 열림 |
+| #14 | `claude/project-thread-q73h8e` | AGENTS.md·STATUS.md 추가 (ai-hub 지침 연결) | 병합됨 |
+| 새 PR | `claude/project-thread-q1p9cb` | 리모컨 QR 1(.local)이 안 열림 → 이름이 fe80 대신 2001:… 주소를 알리게 + 네트워크 바뀔 때·5분마다 재시작 | 계획 승인됨(2026-12-05), CI 빌드·실차 확인 대기 |
 
 ## 미검증·남은 일
 
@@ -36,5 +37,7 @@
 - 아이디어 후보는 `README.md` "아이디어 목록" 참고
 
 ## 다음에 바로 할 일
+
+- QR 1 고침 PR 빌드 확인 → 사용자 배포 승인 → 실차에서 차 다시 탄 뒤 QR 1 열리는지 확인 (설정 진단 줄 `재시작 N회`)
 
 - 열린 PR #1 상태 확인 후 이어서 진행할지 사용자에게 확인
