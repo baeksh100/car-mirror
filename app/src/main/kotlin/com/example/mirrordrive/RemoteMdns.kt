@@ -90,7 +90,10 @@ class RemoteMdns(private val context: Context) {
         // ONE responder only, on the best link (the hotspot / Wi-Fi the iPhone is on). With one per
         // interface the two copies heard each other, called it a name clash, and the Wi-Fi one
         // renamed itself "carmirror-remote-1" — so the iPhone never got an answer for the real name.
-        val wanted = candidateAddrs().take(1).associateBy { it.addr.hostAddress ?: "" }.filterKeys { it.isNotEmpty() }
+        // On the IPv6-only hotspot, answer with the cast's global address (2001:…), not fe80::…:
+        // Safari can't open a page at a link-local address it got for a .local name.
+        val wanted = candidateAddrs().take(1).map { withGlobalV6(it) }
+            .associateBy { it.addr.hostAddress ?: "" }.filterKeys { it.isNotEmpty() }
         // Start over when the network changed (new drive, Wi-Fi rejoined) or the responder is old.
         val sig = netSignature(currentAddrs())
         val reason = needsRestart(netChanged, sig != lastSignature, System.currentTimeMillis() - startedAt, instances.isNotEmpty())
@@ -182,4 +185,25 @@ fun needsRestart(netChanged: Boolean, addrsChanged: Boolean, ageMs: Long, runnin
     addrsChanged -> "addresses"
     ageMs >= RemoteMdns.MAX_AGE_MS -> "age"
     else -> null
+}
+
+/** For an IPv6 link-local pick, the same interface's global IPv6 instead (when it has one). */
+private fun withGlobalV6(la: LocalAddr): LocalAddr {
+    val ll = la.addr as? Inet6Address ?: return la
+    if (!ll.isLinkLocalAddress) return la
+    val ifName = la.ifName.substringBefore("(")
+    val globals = runCatching {
+        NetworkInterface.getByName(ifName)?.inetAddresses?.asSequence()?.filterIsInstance<Inet6Address>()?.toList()
+    }.getOrNull().orEmpty()
+    return pickGlobalV6(ll, globals)?.let { LocalAddr(la.ifName, it) } ?: la
+}
+
+/**
+ * The global IPv6 to announce: prefer the stable one that shares the link-local's interface ID
+ * (same last 8 bytes, as QR 2 shows), else any global one; null if there is none.
+ */
+fun pickGlobalV6(linkLocal: Inet6Address, addrs: List<Inet6Address>): Inet6Address? {
+    val globals = addrs.filter { !it.isLinkLocalAddress && !it.isLoopbackAddress && !it.isMulticastAddress && !it.isSiteLocalAddress }
+    val iid = linkLocal.address.copyOfRange(8, 16)
+    return globals.firstOrNull { it.address.copyOfRange(8, 16).contentEquals(iid) } ?: globals.firstOrNull()
 }

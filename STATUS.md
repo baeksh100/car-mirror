@@ -28,7 +28,7 @@
 |---|---|---|---|
 | #1 | `claude/project-thread-58qjpi` | 음악만 나올 때 비주얼라이저 표시 | 열림 |
 | #14 | `claude/project-thread-q73h8e` | AGENTS.md·STATUS.md 추가 (ai-hub 지침 연결) | 병합됨 |
-| 새 PR | `claude/project-thread-q1p9cb` | 리모컨 QR 1(.local)이 차 다시 타면 안 열림 → 네트워크 바뀔 때·5분마다 이름 알리기 재시작 | 계획 승인됨(2026-12-05), CI 빌드·실차 확인 대기 |
+| 새 PR | `claude/project-thread-q1p9cb` | 리모컨 QR 1(.local)이 안 열림 → 이름이 fe80 대신 2001:… 주소를 알리게 + 네트워크 바뀔 때·5분마다 재시작 | 계획 승인됨(2026-12-05), CI 빌드·실차 확인 대기 |
 
 ## 미검증·남은 일
 
